@@ -10,3 +10,15 @@ class Messenger(ABC):
     @abstractmethod
     def send_message(self, **params: object) -> dict[str, Any]:
         pass
+
+    @abstractmethod
+    def send_sticker(self, **params: object) -> dict[str, Any]:
+        pass
+
+    @abstractmethod
+    def answer_callback_query(self, **params: object) -> dict[str, Any]:
+        pass
+
+    @abstractmethod
+    def delete_message(self, **params: object) -> dict[str, Any]:
+        pass

@@ -1,7 +1,4 @@
-from typing import Any
-
-
 class Fake:
-    def __init__(self, attributes: dict[str, Any]) -> None:
-        for key, value in attributes.items():
-            setattr(self, key, value)
+    def __init__(self, dictionary: dict) -> None:
+        for k, v in dictionary.items():
+            setattr(self, k, v)

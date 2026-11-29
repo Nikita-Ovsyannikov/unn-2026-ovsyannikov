@@ -12,13 +12,13 @@ dev = [
 
 [tool.ruff.lint]
 select = [
-    "E",
-    "F",
-    "I",
-    "UP",
-    "B",
-    "SIM",
-    "ARG",
+    "E",   # pycodestyle: базовые ошибки стиля
+    "F",   # pyflakes: неиспользуемые импорты и переменные, неопределённые имена
+    "I",   # isort: порядок импортов
+    "UP",  # pyupgrade: современный синтаксис Python
+    "B",   # flake8-bugbear: типичные ошибки и подозрительные конструкции
+    "SIM", # flake8-simplify: код, который можно записать проще
+    "ARG", # flake8-unused-arguments: неиспользуемые аргументы функций
 ]
 
 [tool.mypy]
