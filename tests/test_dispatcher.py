@@ -1,132 +1,177 @@
+import contextlib
+import os
+import sqlite3
+import tempfile
 import unittest
-from typing import Any, override
+from pathlib import Path
+from typing import Any
 
 from fake import Fake
 
+from bot.catalog import (
+    FINISHED,
+    WAITING_FOR_DRINK,
+    WAITING_FOR_PIZZA_SIZE,
+    WAITING_FOR_PIZZA_TYPE,
+)
+from bot.clock import Clock
 from bot.dispatcher import Dispatcher
-from bot.handlers.handler import Handler, HandlerStatus
-from bot.handlers.message_text import MessageTextHandler
+from bot.handlers import get_handlers
+from bot.handlers.ensure_user import EnsureUserHandler
+from bot.handlers.pizza_drink import PizzaDrinkHandler
+from bot.handlers.pizza_size import PizzaSizeHandler
+from bot.handlers.pizza_type import PizzaTypeHandler
+from bot.handlers.update_logger import UpdateLoggerHandler
 from bot.messenger import Messenger
+from bot.sqlite_storage import SqliteStorage
+
+MIGRATIONS = str(Path(__file__).resolve().parents[1] / "migrations")
+USER = {"id": 7, "first_name": "Ivan", "last_name": "Petrov", "username": "ivan"}
 
 
-class RecordingHandler(Handler):
-    def __init__(
-        self,
-        name: str,
-        can_handle: bool,
-        status: HandlerStatus,
-        calls: list[str],
-    ) -> None:
-        self._name = name
-        self._can_handle = can_handle
-        self._status = status
-        self._calls = calls
-
-    @override
-    def can_handle(self, update: dict[str, Any]) -> bool:
-        del update
-        return self._can_handle
-
-    @override
-    def handle(self, update: dict[str, Any], messenger: Messenger) -> HandlerStatus:
-        del update, messenger
-        self._calls.append(self._name)
-        return self._status
+def _text(update_id: int, text: str) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": update_id,
+            "from": USER,
+            "chat": {"id": 7, "type": "private"},
+            "text": text,
+        },
+    }
 
 
-class DispatcherRoutingTest(unittest.TestCase):
+def _callback(update_id: int, data: str) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "callback_query": {
+            "id": f"cb-{update_id}",
+            "from": USER,
+            "message": {"message_id": 1, "chat": {"id": 7, "type": "private"}},
+            "data": data,
+        },
+    }
+
+
+class IncrementalClock(Clock):
+    def __init__(self) -> None:
+        self._now = 1_000
+
+    def now(self) -> int:
+        self._now += 10
+        return self._now
+
+
+class DispatcherOrderTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.sent_messages: list[dict[str, object]] = []
-
-        def fake_send_message(**params: object) -> None:
-            self.sent_messages.append(params)
-
-        messenger: Messenger = Fake({"send_message": fake_send_message})
-        self.dispatcher = Dispatcher(messenger)
-        self.dispatcher.add_handlers(MessageTextHandler())
-
-    def test_text_message_is_echoed(self) -> None:
-        update = {"update_id": 1, "message": {"chat": {"id": 42}, "text": "Hello"}}
-
-        self.dispatcher.dispatch(update)
-
-        self.assertEqual(self.sent_messages, [{"chat_id": 42, "text": "Hello"}])
-
-    def test_non_text_updates_are_ignored(self) -> None:
-        updates: list[dict[str, Any]] = [
-            {"update_id": 1, "message": {"chat": {"id": 42}, "photo": []}},
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = os.path.join(self._tmp.name, "database.sqlite")
+        self.sent: list[dict[str, Any]] = []
+        self.answered: list[dict[str, Any]] = []
+        self.deleted: list[dict[str, Any]] = []
+        messenger: Messenger = Fake(
             {
-                "update_id": 2,
-                "message": {"chat": {"id": 42}, "sticker": {"file_id": "abc"}},
-            },
-            {"update_id": 3},
-        ]
-
-        for update in updates:
-            self.dispatcher.dispatch(update)
-
-        self.assertEqual(self.sent_messages, [])
-
-
-class DispatcherChainTest(unittest.TestCase):
-    def _dispatch(self, first: RecordingHandler, second: RecordingHandler) -> None:
-        dispatcher = Dispatcher(Fake({}))
-        dispatcher.add_handlers(first, second)
-        dispatcher.dispatch({"update_id": 1})
-
-    def test_stop_breaks_chain(self) -> None:
-        calls: list[str] = []
-        self._dispatch(
-            RecordingHandler(
-                name="first",
-                can_handle=True,
-                status=HandlerStatus.STOP,
-                calls=calls,
-            ),
-            RecordingHandler(
-                name="second",
-                can_handle=True,
-                status=HandlerStatus.STOP,
-                calls=calls,
-            ),
+                "send_message": lambda **kwargs: self.sent.append(kwargs),
+                "answer_callback_query": lambda **kwargs: self.answered.append(kwargs),
+                "delete_message": lambda **kwargs: self.deleted.append(kwargs),
+            }
         )
+        self.storage = SqliteStorage(self.path, MIGRATIONS)
+        self.addCleanup(self.storage.close)
+        self.dispatcher = Dispatcher(messenger, self.storage)
+        self.dispatcher.add_handlers(*get_handlers(IncrementalClock()))
 
-        self.assertEqual(calls, ["first"])
+    def test_handlers_are_registered_in_order(self) -> None:
+        handlers = get_handlers(IncrementalClock())
 
-    def test_continue_passes_to_next_handler(self) -> None:
-        calls: list[str] = []
-        self._dispatch(
-            RecordingHandler(
-                name="first",
-                can_handle=True,
-                status=HandlerStatus.CONTINUE,
-                calls=calls,
-            ),
-            RecordingHandler(
-                name="second",
-                can_handle=True,
-                status=HandlerStatus.STOP,
-                calls=calls,
-            ),
+        self.assertEqual(len(handlers), 5)
+        self.assertIsInstance(handlers[0], UpdateLoggerHandler)
+        self.assertIsInstance(handlers[1], EnsureUserHandler)
+        self.assertIsInstance(handlers[2], PizzaTypeHandler)
+        self.assertIsInstance(handlers[3], PizzaSizeHandler)
+        self.assertIsInstance(handlers[4], PizzaDrinkHandler)
+
+    def test_order_flow(self) -> None:
+        self.dispatcher.dispatch(_text(1, "привет"))
+        created = self.storage.get_user(7)
+        self.dispatcher.dispatch(_callback(2, "pepperoni"))
+        sized = self.storage.get_user(7)
+        self.dispatcher.dispatch(_callback(3, "large"))
+        drinking = self.storage.get_user(7)
+        self.dispatcher.dispatch(_callback(4, "cola"))
+        finished = self.storage.get_user(7)
+        self.dispatcher.dispatch(_text(5, "ещё"))
+        restarted = self.storage.get_user(7)
+
+        assert created is not None
+        assert sized is not None
+        assert drinking is not None
+        assert finished is not None
+        assert restarted is not None
+        self.assertEqual(created.state, WAITING_FOR_PIZZA_TYPE)
+        self.assertEqual(created.order, {})
+        self.assertEqual(created.telegram_first_name, "Ivan")
+        self.assertEqual(created.telegram_last_name, "Petrov")
+        self.assertEqual(created.telegram_username, "ivan")
+        self.assertEqual(sized.state, WAITING_FOR_PIZZA_SIZE)
+        self.assertEqual(sized.order, {"type": "pepperoni"})
+        self.assertEqual(drinking.state, WAITING_FOR_DRINK)
+        self.assertEqual(drinking.order, {"type": "pepperoni", "size": "large"})
+        self.assertEqual(finished.state, FINISHED)
+        self.assertEqual(
+            finished.order, {"type": "pepperoni", "size": "large", "drink": "cola"}
         )
-
-        self.assertEqual(calls, ["first", "second"])
-
-    def test_handler_that_cannot_handle_is_skipped(self) -> None:
-        calls: list[str] = []
-        self._dispatch(
-            RecordingHandler(
-                name="first",
-                can_handle=False,
-                status=HandlerStatus.STOP,
-                calls=calls,
-            ),
-            RecordingHandler(
-                name="second",
-                can_handle=True,
-                status=HandlerStatus.STOP,
-                calls=calls,
-            ),
+        self.assertEqual(restarted.state, WAITING_FOR_PIZZA_TYPE)
+        self.assertEqual(restarted.order, {})
+        self.assertEqual(restarted.created_at, created.created_at)
+        self.assertGreater(restarted.updated_at, created.updated_at)
+        self.assertEqual(
+            [message["text"] for message in self.sent],
+            [
+                "Выберите пиццу",
+                "Выберите размер",
+                "Выберите напиток",
+                "Заказ оформлен:\n"
+                "Пицца: Пепперони\n"
+                "Размер: Большая (40 см)\n"
+                "Напиток: Кола",
+                "Выберите пиццу",
+            ],
         )
+        self.assertEqual(
+            self.answered,
+            [
+                {"callback_query_id": "cb-2"},
+                {"callback_query_id": "cb-3"},
+                {"callback_query_id": "cb-4"},
+            ],
+        )
+        self.assertEqual(
+            self.deleted,
+            [
+                {"chat_id": 7, "message_id": 1},
+                {"chat_id": 7, "message_id": 1},
+                {"chat_id": 7, "message_id": 1},
+            ],
+        )
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
+            logged = connection.execute(
+                "SELECT COUNT(*) FROM telegram_updates"
+            ).fetchone()
+        assert logged is not None
+        self.assertEqual(logged[0], 5)
 
-        self.assertEqual(calls, ["second"])
+    def test_start_resets_after_pepperoni(self) -> None:
+        self.dispatcher.dispatch(_text(1, "/start"))
+        self.dispatcher.dispatch(_callback(2, "pepperoni"))
+        self.dispatcher.dispatch(_text(3, "/start"))
+        user = self.storage.get_user(7)
+
+        assert user is not None
+        self.assertEqual(user.state, WAITING_FOR_PIZZA_TYPE)
+        self.assertEqual(user.order, {})
+        self.assertEqual(
+            [message["text"] for message in self.sent],
+            ["Выберите пиццу", "Выберите размер", "Выберите пиццу"],
+        )

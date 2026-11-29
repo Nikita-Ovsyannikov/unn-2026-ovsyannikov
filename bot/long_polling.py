@@ -5,8 +5,6 @@ from bot.dispatcher import Dispatcher
 from bot.messenger import Messenger
 
 RETRY_DELAY = 5
-POLL_LIMIT = 10
-POLL_TIMEOUT = 30
 
 logger = logging.getLogger(__name__)
 
@@ -14,9 +12,9 @@ logger = logging.getLogger(__name__)
 def poll_once(dispatcher: Dispatcher, messenger: Messenger, offset: int) -> int:
     updates = messenger.get_updates(
         offset=offset,
-        limit=POLL_LIMIT,
-        timeout=POLL_TIMEOUT,
-        allowed_updates=["message"],
+        limit=10,
+        timeout=30,
+        allowed_updates=["message", "callback_query"],
     )
     for update in updates:
         offset = max(offset, update["update_id"] + 1)
