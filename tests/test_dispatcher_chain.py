@@ -1,7 +1,8 @@
+import asyncio
 import unittest
 from typing import Any, override
 
-from fake import Fake
+from fake import Fake, coro
 
 from bot.dispatcher import Dispatcher
 from bot.handlers.handler import Handler, HandlerStatus
@@ -23,7 +24,7 @@ class RecordingHandler(Handler):
         return self._can_handle
 
     @override
-    def handle(
+    async def handle(
         self,
         _update: dict[str, Any],
         _state: str | None,
@@ -45,7 +46,7 @@ class StateReadingHandler(Handler):
         return True
 
     @override
-    def handle(
+    async def handle(
         self,
         _update: dict[str, Any],
         _state: str | None,
@@ -66,15 +67,52 @@ class StateReadingHandler(Handler):
         return HandlerStatus.CONTINUE
 
 
-class DispatcherChainTest(unittest.TestCase):
-    def dispatch(self, first: RecordingHandler, second: RecordingHandler) -> None:
+class BlockingHandler(Handler):
+    def __init__(
+        self, started: asyncio.Event, release: asyncio.Event, log: list[int]
+    ) -> None:
+        self._started = started
+        self._release = release
+        self._log = log
+
+    @override
+    def can_handle(self, _update: dict[str, Any], _state: str | None) -> bool:
+        return True
+
+    @override
+    async def handle(
+        self,
+        update: dict[str, Any],
+        _state: str | None,
+        _messenger: Messenger,
+        _storage: Storage,
+    ) -> HandlerStatus:
+        self._log.append(update["update_id"])
+        self._started.set()
+        await self._release.wait()
+        return HandlerStatus.STOP
+
+
+def _message(update_id: int, user_id: int) -> dict[str, Any]:
+    return {
+        "update_id": update_id,
+        "message": {
+            "from": {"id": user_id, "first_name": "Ivan"},
+            "chat": {"id": user_id},
+            "text": "hi",
+        },
+    }
+
+
+class DispatcherChainTest(unittest.IsolatedAsyncioTestCase):
+    async def dispatch(self, first: RecordingHandler, second: RecordingHandler) -> None:
         dispatcher = Dispatcher(Fake({}), Fake({}))
         dispatcher.add_handlers(first, second)
-        dispatcher.dispatch({"update_id": 1})
+        await dispatcher.dispatch({"update_id": 1})
 
-    def test_stop_breaks_chain(self) -> None:
+    async def test_stop_breaks_chain(self) -> None:
         calls: list[str] = []
-        self.dispatch(
+        await self.dispatch(
             RecordingHandler(
                 name="first",
                 can_handle=True,
@@ -91,9 +129,9 @@ class DispatcherChainTest(unittest.TestCase):
 
         self.assertEqual(calls, ["first"])
 
-    def test_continue_passes_to_next_handler(self) -> None:
+    async def test_continue_passes_to_next_handler(self) -> None:
         calls: list[str] = []
-        self.dispatch(
+        await self.dispatch(
             RecordingHandler(
                 name="first",
                 can_handle=True,
@@ -110,9 +148,9 @@ class DispatcherChainTest(unittest.TestCase):
 
         self.assertEqual(calls, ["first", "second"])
 
-    def test_handler_that_cannot_handle_is_skipped(self) -> None:
+    async def test_handler_that_cannot_handle_is_skipped(self) -> None:
         calls: list[str] = []
-        self.dispatch(
+        await self.dispatch(
             RecordingHandler(
                 name="first",
                 can_handle=False,
@@ -129,7 +167,7 @@ class DispatcherChainTest(unittest.TestCase):
 
         self.assertEqual(calls, ["second"])
 
-    def test_state_is_read_once(self) -> None:
+    async def test_state_is_read_once(self) -> None:
         holder: list[User | None] = [
             User(
                 id=1,
@@ -150,13 +188,13 @@ class DispatcherChainTest(unittest.TestCase):
             reads.append(telegram_user_id)
             return holder[0]
 
-        storage: Storage = Fake({"get_user": get_user})
+        storage: Storage = Fake({"get_user": coro(get_user)})
         dispatcher = Dispatcher(Fake({}), storage)
         dispatcher.add_handlers(
             StateReadingHandler(seen, holder),
             StateReadingHandler(seen, holder),
         )
-        dispatcher.dispatch(
+        await dispatcher.dispatch(
             {
                 "update_id": 1,
                 "message": {
@@ -169,3 +207,22 @@ class DispatcherChainTest(unittest.TestCase):
 
         self.assertEqual(reads, [7])
         self.assertEqual(seen, ["waiting_for_pizza_type", "waiting_for_pizza_type"])
+
+    async def test_same_user_updates_run_one_at_a_time(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        log: list[int] = []
+        dispatcher = Dispatcher(
+            Fake({}),
+            Fake({"get_user": coro(lambda _telegram_user_id: None)}),
+        )
+        dispatcher.add_handlers(BlockingHandler(started, release, log))
+
+        first = asyncio.create_task(dispatcher.dispatch(_message(1, 7)))
+        await started.wait()
+        second = asyncio.create_task(dispatcher.dispatch(_message(2, 7)))
+        await asyncio.sleep(0.05)
+        self.assertEqual(log, [1])
+        release.set()
+        await asyncio.gather(first, second)
+        self.assertEqual(log, [1, 2])

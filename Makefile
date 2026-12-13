@@ -1,7 +1,10 @@
-.PHONY: build install ruff-cs-check ruff-cs-fix ruff-linter-check ruff-linter-fix mypy-check test check
+.PHONY: build run install ruff-cs-check ruff-cs-fix ruff-linter-check ruff-linter-fix mypy-check test check
 
 build:
 	docker build -t unn-2026-ovsyannikov .
+
+run:
+	uv run --env-file .env python -m bot
 
 test:
 	uv run python -m unittest discover -s tests -v
