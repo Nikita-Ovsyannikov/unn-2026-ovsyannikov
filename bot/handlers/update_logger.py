@@ -13,12 +13,12 @@ class UpdateLoggerHandler(Handler):
     def can_handle(self, _update: dict[str, Any], _state: str | None) -> bool:
         return True
 
-    def handle(
+    async def handle(
         self,
         update: dict[str, Any],
         _state: str | None,
         _messenger: Messenger,
         storage: Storage,
     ) -> HandlerStatus:
-        storage.add_update(update, self._clock.now())
+        await storage.add_update(update, self._clock.now())
         return HandlerStatus.CONTINUE

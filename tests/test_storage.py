@@ -11,19 +11,24 @@ from bot.sqlite_storage import SqliteStorage
 MIGRATIONS = str(Path(__file__).resolve().parents[1] / "migrations")
 
 
-class SqliteStorageTest(unittest.TestCase):
-    def setUp(self) -> None:
+class SqliteStorageTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
         self.path = os.path.join(self._tmp.name, "nested", "database.sqlite")
+        self._opened: list[SqliteStorage] = []
 
-    def storage(self) -> SqliteStorage:
-        created = SqliteStorage(self.path, MIGRATIONS)
-        self.addCleanup(created.close)
+    async def asyncTearDown(self) -> None:
+        for storage in self._opened:
+            await storage.aclose()
+        self._tmp.cleanup()
+
+    async def storage(self) -> SqliteStorage:
+        created = await SqliteStorage.create(self.path, MIGRATIONS)
+        self._opened.append(created)
         return created
 
-    def test_migrations_create_tables_and_parent_directory(self) -> None:
-        self.storage()
+    async def test_migrations_create_tables_and_parent_directory(self) -> None:
+        await self.storage()
 
         self.assertTrue(os.path.exists(self.path))
         with contextlib.closing(sqlite3.connect(self.path)) as connection:
@@ -36,11 +41,11 @@ class SqliteStorageTest(unittest.TestCase):
         self.assertIn("telegram_updates", names)
         self.assertIn("users", names)
 
-    def test_reopen_keeps_rows(self) -> None:
+    async def test_reopen_keeps_rows(self) -> None:
         update = {"update_id": 1, "message": {"text": "Привет"}}
-        created = self.storage()
-        created.add_update(update, created_at=100)
-        created.create_user(
+        created = await self.storage()
+        await created.add_update(update, created_at=100)
+        await created.create_user(
             telegram_user_id=7,
             telegram_first_name="Ivan",
             telegram_last_name=None,
@@ -51,8 +56,8 @@ class SqliteStorageTest(unittest.TestCase):
             order={},
         )
 
-        reopened = self.storage()
-        user = reopened.get_user(7)
+        reopened = await self.storage()
+        user = await reopened.get_user(7)
 
         self.assertIsNotNone(user)
         assert user is not None
@@ -66,9 +71,9 @@ class SqliteStorageTest(unittest.TestCase):
         self.assertEqual(stored[0], 100)
         self.assertEqual(json.loads(stored[1]), update)
 
-    def test_telegram_user_id_is_unique(self) -> None:
-        storage = self.storage()
-        storage.create_user(
+    async def test_telegram_user_id_is_unique(self) -> None:
+        storage = await self.storage()
+        await storage.create_user(
             telegram_user_id=7,
             telegram_first_name="Ivan",
             telegram_last_name="Petrov",
@@ -80,7 +85,7 @@ class SqliteStorageTest(unittest.TestCase):
         )
 
         with self.assertRaises(sqlite3.IntegrityError):
-            storage.create_user(
+            await storage.create_user(
                 telegram_user_id=7,
                 telegram_first_name="Ivan",
                 telegram_last_name="Petrov",
@@ -91,9 +96,9 @@ class SqliteStorageTest(unittest.TestCase):
                 order={},
             )
 
-    def test_order_roundtrip_and_profile_update(self) -> None:
-        storage = self.storage()
-        created = storage.create_user(
+    async def test_order_roundtrip_and_profile_update(self) -> None:
+        storage = await self.storage()
+        created = await storage.create_user(
             telegram_user_id=7,
             telegram_first_name="Ivan",
             telegram_last_name="Petrov",
@@ -103,13 +108,13 @@ class SqliteStorageTest(unittest.TestCase):
             state="waiting_for_pizza_type",
             order={},
         )
-        storage.save_order(
+        await storage.save_order(
             telegram_user_id=7,
             state="waiting_for_drink",
             order={"type": "pepperoni", "size": "large"},
             updated_at=200,
         )
-        storage.update_profile(
+        await storage.update_profile(
             telegram_user_id=7,
             telegram_first_name="Ilya",
             telegram_last_name=None,
@@ -117,7 +122,7 @@ class SqliteStorageTest(unittest.TestCase):
             updated_at=300,
         )
 
-        user = storage.get_user(7)
+        user = await storage.get_user(7)
 
         self.assertIsNotNone(user)
         assert user is not None
@@ -130,5 +135,6 @@ class SqliteStorageTest(unittest.TestCase):
         self.assertEqual(user.state, "waiting_for_drink")
         self.assertEqual(user.order, {"type": "pepperoni", "size": "large"})
 
-    def test_get_user_returns_none_for_unknown_id(self) -> None:
-        self.assertIsNone(self.storage().get_user(404))
+    async def test_get_user_returns_none_for_unknown_id(self) -> None:
+        storage = await self.storage()
+        self.assertIsNone(await storage.get_user(404))

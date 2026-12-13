@@ -12,7 +12,7 @@ from bot.catalog import (
 )
 from bot.clock import Clock
 from bot.handlers.handler import Handler, HandlerStatus
-from bot.handlers.reply import acknowledge, drop_keyboard, send_menu
+from bot.handlers.reply import notify, send_menu
 from bot.messenger import Messenger
 from bot.storage import Storage
 from bot.telegram_update import callback_data, chat_id, telegram_user, telegram_user_id
@@ -29,7 +29,7 @@ class PizzaTypeHandler(Handler):
             return True
         return state in {None, WAITING_FOR_PIZZA_TYPE, FINISHED}
 
-    def handle(
+    async def handle(
         self,
         update: dict[str, Any],
         state: str | None,
@@ -40,30 +40,38 @@ class PizzaTypeHandler(Handler):
         target_chat = chat_id(update)
         if user_id is None or target_chat is None:
             return HandlerStatus.STOP
-        drop_keyboard(update, messenger)
         if _message_text(update) == "/start" or state == FINISHED:
-            storage.save_order(
+            await storage.save_order(
                 telegram_user_id=user_id,
                 state=WAITING_FOR_PIZZA_TYPE,
                 order={},
                 updated_at=self._clock.now(),
             )
-            send_menu(messenger, target_chat, PIZZA_PROMPT, PIZZAS)
-            acknowledge(update, messenger)
+            await notify(
+                update,
+                messenger,
+                send_menu(messenger, target_chat, PIZZA_PROMPT, PIZZAS),
+            )
             return HandlerStatus.STOP
         selected = choice(PIZZAS, callback_data(update))
         if selected is not None:
-            storage.save_order(
+            await storage.save_order(
                 telegram_user_id=user_id,
                 state=WAITING_FOR_PIZZA_SIZE,
                 order={"type": selected},
                 updated_at=self._clock.now(),
             )
-            send_menu(messenger, target_chat, SIZE_PROMPT, SIZES)
-            acknowledge(update, messenger)
+            await notify(
+                update,
+                messenger,
+                send_menu(messenger, target_chat, SIZE_PROMPT, SIZES),
+            )
             return HandlerStatus.STOP
-        send_menu(messenger, target_chat, PIZZA_PROMPT, PIZZAS)
-        acknowledge(update, messenger)
+        await notify(
+            update,
+            messenger,
+            send_menu(messenger, target_chat, PIZZA_PROMPT, PIZZAS),
+        )
         return HandlerStatus.STOP
 
 

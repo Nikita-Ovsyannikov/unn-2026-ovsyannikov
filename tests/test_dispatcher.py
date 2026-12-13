@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from fake import Fake
+from fake import Fake, coro
 
 from bot.catalog import (
     FINISHED,
@@ -62,25 +62,29 @@ class IncrementalClock(Clock):
         return self._now
 
 
-class DispatcherOrderTest(unittest.TestCase):
-    def setUp(self) -> None:
+class DispatcherOrderTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
         self.path = os.path.join(self._tmp.name, "database.sqlite")
         self.sent: list[dict[str, Any]] = []
         self.answered: list[dict[str, Any]] = []
         self.deleted: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: self.sent.append(kwargs),
-                "answer_callback_query": lambda **kwargs: self.answered.append(kwargs),
-                "delete_message": lambda **kwargs: self.deleted.append(kwargs),
+                "send_message": coro(lambda **kwargs: self.sent.append(kwargs)),
+                "answer_callback_query": coro(
+                    lambda **kwargs: self.answered.append(kwargs)
+                ),
+                "delete_message": coro(lambda **kwargs: self.deleted.append(kwargs)),
             }
         )
-        self.storage = SqliteStorage(self.path, MIGRATIONS)
-        self.addCleanup(self.storage.close)
+        self.storage = await SqliteStorage.create(self.path, MIGRATIONS)
         self.dispatcher = Dispatcher(messenger, self.storage)
         self.dispatcher.add_handlers(*get_handlers(IncrementalClock()))
+
+    async def asyncTearDown(self) -> None:
+        await self.storage.aclose()
+        self._tmp.cleanup()
 
     def test_handlers_are_registered_in_order(self) -> None:
         handlers = get_handlers(IncrementalClock())
@@ -92,17 +96,17 @@ class DispatcherOrderTest(unittest.TestCase):
         self.assertIsInstance(handlers[3], PizzaSizeHandler)
         self.assertIsInstance(handlers[4], PizzaDrinkHandler)
 
-    def test_order_flow(self) -> None:
-        self.dispatcher.dispatch(_text(1, "привет"))
-        created = self.storage.get_user(7)
-        self.dispatcher.dispatch(_callback(2, "pepperoni"))
-        sized = self.storage.get_user(7)
-        self.dispatcher.dispatch(_callback(3, "large"))
-        drinking = self.storage.get_user(7)
-        self.dispatcher.dispatch(_callback(4, "cola"))
-        finished = self.storage.get_user(7)
-        self.dispatcher.dispatch(_text(5, "ещё"))
-        restarted = self.storage.get_user(7)
+    async def test_order_flow(self) -> None:
+        await self.dispatcher.dispatch(_text(1, "привет"))
+        created = await self.storage.get_user(7)
+        await self.dispatcher.dispatch(_callback(2, "pepperoni"))
+        sized = await self.storage.get_user(7)
+        await self.dispatcher.dispatch(_callback(3, "large"))
+        drinking = await self.storage.get_user(7)
+        await self.dispatcher.dispatch(_callback(4, "cola"))
+        finished = await self.storage.get_user(7)
+        await self.dispatcher.dispatch(_text(5, "ещё"))
+        restarted = await self.storage.get_user(7)
 
         assert created is not None
         assert sized is not None
@@ -162,11 +166,11 @@ class DispatcherOrderTest(unittest.TestCase):
         assert logged is not None
         self.assertEqual(logged[0], 5)
 
-    def test_start_resets_after_pepperoni(self) -> None:
-        self.dispatcher.dispatch(_text(1, "/start"))
-        self.dispatcher.dispatch(_callback(2, "pepperoni"))
-        self.dispatcher.dispatch(_text(3, "/start"))
-        user = self.storage.get_user(7)
+    async def test_start_resets_after_pepperoni(self) -> None:
+        await self.dispatcher.dispatch(_text(1, "/start"))
+        await self.dispatcher.dispatch(_callback(2, "pepperoni"))
+        await self.dispatcher.dispatch(_text(3, "/start"))
+        user = await self.storage.get_user(7)
 
         assert user is not None
         self.assertEqual(user.state, WAITING_FOR_PIZZA_TYPE)

@@ -1,7 +1,7 @@
 import unittest
 from typing import Any
 
-from fake import Fake
+from fake import Fake, coro
 
 from bot.catalog import FINISHED, WAITING_FOR_DRINK, WAITING_FOR_PIZZA_SIZE
 from bot.clock import Clock
@@ -53,7 +53,7 @@ def _callback(data: str) -> dict[str, Any]:
     }
 
 
-class PizzaDrinkHandlerTest(unittest.TestCase):
+class PizzaDrinkHandlerTest(unittest.IsolatedAsyncioTestCase):
     def test_can_handle_only_drink_state(self) -> None:
         handler = PizzaDrinkHandler(_clock(0))
 
@@ -61,26 +61,26 @@ class PizzaDrinkHandlerTest(unittest.TestCase):
         self.assertFalse(handler.can_handle(_text(), WAITING_FOR_PIZZA_SIZE))
         self.assertFalse(handler.can_handle({"update_id": 1}, WAITING_FOR_DRINK))
 
-    def test_drink_callback_finishes_order(self) -> None:
+    async def test_drink_callback_finishes_order(self) -> None:
         sent: list[dict[str, Any]] = []
         answered: list[dict[str, Any]] = []
         deleted: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **kwargs: answered.append(kwargs),
-                "delete_message": lambda **kwargs: deleted.append(kwargs),
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **kwargs: answered.append(kwargs)),
+                "delete_message": coro(lambda **kwargs: deleted.append(kwargs)),
             }
         )
         storage: Storage = Fake(
             {
-                "get_user": lambda _telegram_user_id: _user(),
-                "save_order": lambda **kwargs: saved.append(kwargs),
+                "get_user": coro(lambda _telegram_user_id: _user()),
+                "save_order": coro(lambda **kwargs: saved.append(kwargs)),
             }
         )
 
-        status = PizzaDrinkHandler(_clock(500)).handle(
+        status = await PizzaDrinkHandler(_clock(500)).handle(
             _callback("cola"), WAITING_FOR_DRINK, messenger, storage
         )
 
@@ -104,44 +104,44 @@ class PizzaDrinkHandlerTest(unittest.TestCase):
         self.assertEqual(answered, [{"callback_query_id": "cb-3"}])
         self.assertEqual(deleted, [{"chat_id": 99, "message_id": 1}])
 
-    def test_no_drink_is_stored(self) -> None:
+    async def test_no_drink_is_stored(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **_kwargs: None,
-                "delete_message": lambda **_kwargs: None,
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **_kwargs: None),
+                "delete_message": coro(lambda **_kwargs: None),
             }
         )
         storage: Storage = Fake(
             {
-                "get_user": lambda _telegram_user_id: _user(),
-                "save_order": lambda **kwargs: saved.append(kwargs),
+                "get_user": coro(lambda _telegram_user_id: _user()),
+                "save_order": coro(lambda **kwargs: saved.append(kwargs)),
             }
         )
 
-        PizzaDrinkHandler(_clock(500)).handle(
+        await PizzaDrinkHandler(_clock(500)).handle(
             _callback("none"), WAITING_FOR_DRINK, messenger, storage
         )
 
         self.assertEqual(saved[0]["order"]["drink"], "none")
         self.assertIn("Без напитка", sent[0]["text"])
 
-    def test_text_repeats_drink_menu(self) -> None:
+    async def test_text_repeats_drink_menu(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
-            {"send_message": lambda **kwargs: sent.append(kwargs)}
+            {"send_message": coro(lambda **kwargs: sent.append(kwargs))}
         )
         storage: Storage = Fake(
             {
-                "get_user": lambda _telegram_user_id: _user(),
-                "save_order": lambda **kwargs: saved.append(kwargs),
+                "get_user": coro(lambda _telegram_user_id: _user()),
+                "save_order": coro(lambda **kwargs: saved.append(kwargs)),
             }
         )
 
-        PizzaDrinkHandler(_clock(0)).handle(
+        await PizzaDrinkHandler(_clock(0)).handle(
             _text(), WAITING_FOR_DRINK, messenger, storage
         )
 

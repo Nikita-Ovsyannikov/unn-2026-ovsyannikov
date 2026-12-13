@@ -1,7 +1,7 @@
 import unittest
 from typing import Any
 
-from fake import Fake
+from fake import Fake, coro
 
 from bot.catalog import (
     WAITING_FOR_DRINK,
@@ -62,7 +62,7 @@ def _callback(data: str) -> dict[str, Any]:
     }
 
 
-class PizzaSizeHandlerTest(unittest.TestCase):
+class PizzaSizeHandlerTest(unittest.IsolatedAsyncioTestCase):
     def test_can_handle_only_size_state(self) -> None:
         handler = PizzaSizeHandler(_clock(0))
 
@@ -70,26 +70,26 @@ class PizzaSizeHandlerTest(unittest.TestCase):
         self.assertFalse(handler.can_handle(_text(), WAITING_FOR_PIZZA_TYPE))
         self.assertFalse(handler.can_handle({"update_id": 1}, WAITING_FOR_PIZZA_SIZE))
 
-    def test_size_callback_keeps_pizza_and_asks_for_drink(self) -> None:
+    async def test_size_callback_keeps_pizza_and_asks_for_drink(self) -> None:
         sent: list[dict[str, Any]] = []
         answered: list[dict[str, Any]] = []
         deleted: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **kwargs: answered.append(kwargs),
-                "delete_message": lambda **kwargs: deleted.append(kwargs),
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **kwargs: answered.append(kwargs)),
+                "delete_message": coro(lambda **kwargs: deleted.append(kwargs)),
             }
         )
         storage: Storage = Fake(
             {
-                "get_user": lambda _telegram_user_id: _user(),
-                "save_order": lambda **kwargs: saved.append(kwargs),
+                "get_user": coro(lambda _telegram_user_id: _user()),
+                "save_order": coro(lambda **kwargs: saved.append(kwargs)),
             }
         )
 
-        status = PizzaSizeHandler(_clock(400)).handle(
+        status = await PizzaSizeHandler(_clock(400)).handle(
             _callback("large"), WAITING_FOR_PIZZA_SIZE, messenger, storage
         )
 
@@ -118,20 +118,20 @@ class PizzaSizeHandlerTest(unittest.TestCase):
         self.assertEqual(answered, [{"callback_query_id": "cb-2"}])
         self.assertEqual(deleted, [{"chat_id": 99, "message_id": 1}])
 
-    def test_text_repeats_size_menu(self) -> None:
+    async def test_text_repeats_size_menu(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
-            {"send_message": lambda **kwargs: sent.append(kwargs)}
+            {"send_message": coro(lambda **kwargs: sent.append(kwargs))}
         )
         storage: Storage = Fake(
             {
-                "get_user": lambda _telegram_user_id: _user(),
-                "save_order": lambda **kwargs: saved.append(kwargs),
+                "get_user": coro(lambda _telegram_user_id: _user()),
+                "save_order": coro(lambda **kwargs: saved.append(kwargs)),
             }
         )
 
-        PizzaSizeHandler(_clock(0)).handle(
+        await PizzaSizeHandler(_clock(0)).handle(
             _text(), WAITING_FOR_PIZZA_SIZE, messenger, storage
         )
 

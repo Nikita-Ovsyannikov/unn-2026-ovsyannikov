@@ -1,7 +1,7 @@
 import unittest
 from typing import Any
 
-from fake import Fake
+from fake import Fake, coro
 
 from bot.catalog import (
     FINISHED,
@@ -49,7 +49,7 @@ def _callback(data: str) -> dict[str, Any]:
     }
 
 
-class PizzaTypeHandlerTest(unittest.TestCase):
+class PizzaTypeHandlerTest(unittest.IsolatedAsyncioTestCase):
     def test_can_handle_type_and_finished_only(self) -> None:
         handler = PizzaTypeHandler(_clock(0))
         update = _text("привет")
@@ -70,15 +70,17 @@ class PizzaTypeHandlerTest(unittest.TestCase):
             handler.can_handle(_text("/start extra"), WAITING_FOR_PIZZA_SIZE)
         )
 
-    def test_text_shows_pizza_menu(self) -> None:
+    async def test_text_shows_pizza_menu(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
-            {"send_message": lambda **kwargs: sent.append(kwargs)}
+            {"send_message": coro(lambda **kwargs: sent.append(kwargs))}
         )
-        storage: Storage = Fake({"save_order": lambda **kwargs: saved.append(kwargs)})
+        storage: Storage = Fake(
+            {"save_order": coro(lambda **kwargs: saved.append(kwargs))}
+        )
 
-        status = PizzaTypeHandler(_clock(0)).handle(
+        status = await PizzaTypeHandler(_clock(0)).handle(
             _text("привет"), WAITING_FOR_PIZZA_TYPE, messenger, storage
         )
 
@@ -95,15 +97,17 @@ class PizzaTypeHandlerTest(unittest.TestCase):
             ["Маргарита", "Пепперони", "Четыре сыра", "Гавайская", "Неаполетано"],
         )
 
-    def test_start_resets_order_from_size(self) -> None:
+    async def test_start_resets_order_from_size(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
-            {"send_message": lambda **kwargs: sent.append(kwargs)}
+            {"send_message": coro(lambda **kwargs: sent.append(kwargs))}
         )
-        storage: Storage = Fake({"save_order": lambda **kwargs: saved.append(kwargs)})
+        storage: Storage = Fake(
+            {"save_order": coro(lambda **kwargs: saved.append(kwargs))}
+        )
 
-        status = PizzaTypeHandler(_clock(5)).handle(
+        status = await PizzaTypeHandler(_clock(5)).handle(
             _text("/start"), WAITING_FOR_PIZZA_SIZE, messenger, storage
         )
 
@@ -125,21 +129,23 @@ class PizzaTypeHandlerTest(unittest.TestCase):
             ["margherita", "pepperoni", "four_cheese", "hawaiian", "napoletano"],
         )
 
-    def test_pizza_callback_advances_to_size(self) -> None:
+    async def test_pizza_callback_advances_to_size(self) -> None:
         sent: list[dict[str, Any]] = []
         answered: list[dict[str, Any]] = []
         deleted: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **kwargs: answered.append(kwargs),
-                "delete_message": lambda **kwargs: deleted.append(kwargs),
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **kwargs: answered.append(kwargs)),
+                "delete_message": coro(lambda **kwargs: deleted.append(kwargs)),
             }
         )
-        storage: Storage = Fake({"save_order": lambda **kwargs: saved.append(kwargs)})
+        storage: Storage = Fake(
+            {"save_order": coro(lambda **kwargs: saved.append(kwargs))}
+        )
 
-        status = PizzaTypeHandler(_clock(200)).handle(
+        status = await PizzaTypeHandler(_clock(200)).handle(
             _callback("pepperoni"), WAITING_FOR_PIZZA_TYPE, messenger, storage
         )
 
@@ -162,38 +168,42 @@ class PizzaTypeHandlerTest(unittest.TestCase):
         self.assertEqual(answered, [{"callback_query_id": "cb-1"}])
         self.assertEqual(deleted, [{"chat_id": 99, "message_id": 1}])
 
-    def test_unknown_callback_repeats_pizza_menu(self) -> None:
+    async def test_unknown_callback_repeats_pizza_menu(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **_kwargs: None,
-                "delete_message": lambda **_kwargs: None,
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **_kwargs: None),
+                "delete_message": coro(lambda **_kwargs: None),
             }
         )
-        storage: Storage = Fake({"save_order": lambda **kwargs: saved.append(kwargs)})
+        storage: Storage = Fake(
+            {"save_order": coro(lambda **kwargs: saved.append(kwargs))}
+        )
 
-        PizzaTypeHandler(_clock(0)).handle(
+        await PizzaTypeHandler(_clock(0)).handle(
             _callback("large"), WAITING_FOR_PIZZA_TYPE, messenger, storage
         )
 
         self.assertEqual(saved, [])
         self.assertEqual(sent[0]["text"], "Выберите пиццу")
 
-    def test_finished_starts_new_order(self) -> None:
+    async def test_finished_starts_new_order(self) -> None:
         sent: list[dict[str, Any]] = []
         saved: list[dict[str, Any]] = []
         messenger: Messenger = Fake(
             {
-                "send_message": lambda **kwargs: sent.append(kwargs),
-                "answer_callback_query": lambda **_kwargs: None,
-                "delete_message": lambda **_kwargs: None,
+                "send_message": coro(lambda **kwargs: sent.append(kwargs)),
+                "answer_callback_query": coro(lambda **_kwargs: None),
+                "delete_message": coro(lambda **_kwargs: None),
             }
         )
-        storage: Storage = Fake({"save_order": lambda **kwargs: saved.append(kwargs)})
+        storage: Storage = Fake(
+            {"save_order": coro(lambda **kwargs: saved.append(kwargs))}
+        )
 
-        PizzaTypeHandler(_clock(300)).handle(
+        await PizzaTypeHandler(_clock(300)).handle(
             _callback("pepperoni"), FINISHED, messenger, storage
         )
 

@@ -18,15 +18,15 @@ class User:
 
 class Storage(ABC):
     @abstractmethod
-    def add_update(self, update: dict[str, Any], created_at: int) -> None:
+    async def add_update(self, update: dict[str, Any], created_at: int) -> None:
         pass
 
     @abstractmethod
-    def get_user(self, telegram_user_id: int) -> User | None:
+    async def get_user(self, telegram_user_id: int) -> User | None:
         pass
 
     @abstractmethod
-    def create_user(
+    async def create_user(
         self,
         telegram_user_id: int,
         telegram_first_name: str,
@@ -40,7 +40,7 @@ class Storage(ABC):
         pass
 
     @abstractmethod
-    def update_profile(
+    async def update_profile(
         self,
         telegram_user_id: int,
         telegram_first_name: str,
@@ -51,7 +51,7 @@ class Storage(ABC):
         pass
 
     @abstractmethod
-    def save_order(
+    async def save_order(
         self,
         telegram_user_id: int,
         state: str,
